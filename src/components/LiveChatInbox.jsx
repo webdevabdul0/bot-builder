@@ -278,7 +278,13 @@ const LiveChatInbox = ({ visible, initialConversationId, onUnreadChange, liveCha
                   <p className="text-center text-sm text-gray-400">No messages yet.</p>
                 )}
                 {thread.messages.map((m) =>
-                  m.senderType === 'visitor' ? (
+                  m.senderType === 'system' ? (
+                    <div key={m.id} className="flex justify-center">
+                      <span className="px-3 py-1 rounded-full bg-gray-100 text-xs text-gray-500">
+                        {m.message} · {formatTime(m.createdAt)}
+                      </span>
+                    </div>
+                  ) : m.senderType === 'visitor' ? (
                     <div key={m.id} className="flex items-start gap-3 justify-start">
                       <div className="w-8 h-8 rounded-full bg-[#0061FB] text-white flex items-center justify-center text-xs font-semibold flex-shrink-0">
                         {initials(selected.visitorName)}
