@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Calendar, MessageCircle, Phone, Stethoscope, Fi
 import authService from './services/authService';
 import botConfigService from './services/botConfigService';
 import HelpBanner from './components/HelpBanner';
+import LiveChatInbox from './components/LiveChatInbox';
 
 const BotBuilder = ({ userProfile }) => {
   const [botName, setBotName] = useState('');
@@ -80,11 +81,34 @@ const BotBuilder = ({ userProfile }) => {
   const [privacyPolicyUrl, setPrivacyPolicyUrl] = useState('');
   const [companyOwnerEmail, setCompanyOwnerEmail] = useState('');
   const [companyPhone, setCompanyPhone] = useState('');
+  // Optional WhatsApp number. When set, the widget shows a "Chat on WhatsApp" option that
+  // opens wa.me/<number>. wa.me needs the full international number as digits only.
+  const [whatsappNumber, setWhatsappNumber] = useState('');
+  const whatsappDigits = whatsappNumber.replace(/\D/g, '').replace(/^00/, '');
+  const whatsappLink = whatsappDigits ? `https://wa.me/${whatsappDigits}` : '';
+  // "Talk to an agent" in the widget: visitors chat with the team, who answer from the
+  // Live Chat tab. Off until the practice turns it on; saved with the bot config.
+  const [liveChatEnabled, setLiveChatEnabled] = useState(false);
+  const [liveChatUnread, setLiveChatUnread] = useState(0);
+  // A Flossly notification links to ?tab=livechat&conversationId=<id>.
+  const [initialLiveChatId] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('conversationId');
+    } catch {
+      return null;
+    }
+  });
   const [companyWebsite, setCompanyWebsite] = useState('');
   const [themeColor, setThemeColor] = useState('#0061FB'); // Primary blue
   const [generatedScript, setGeneratedScript] = useState('');
   const [botId, setBotId] = useState('');
-  const [activeTab, setActiveTab] = useState('builder');
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('tab') === 'livechat' ? 'livechat' : 'builder';
+    } catch {
+      return 'builder';
+    }
+  });
   const [botPosition, setBotPosition] = useState('right');
   const [sideSpacing, setSideSpacing] = useState(25);
   const [bottomSpacing, setBottomSpacing] = useState(25);
@@ -496,6 +520,17 @@ const BotBuilder = ({ userProfile }) => {
 
 
   const saveBot = async () => {
+    // Validation: WhatsApp number is optional, but when given it must be a full international number
+    if (whatsappNumber.trim() && (whatsappDigits.length < 8 || whatsappDigits.length > 15)) {
+      setSaveStatus('error');
+      setSaveMessage('Invalid WhatsApp number. Enter the full number with country code, e.g. +44 7700 900123.');
+      setTimeout(() => {
+        setSaveStatus(null);
+        setSaveMessage('');
+      }, 5000);
+      return;
+    }
+
     // Validation: Check if companyWebsite is provided
     if (!companyWebsite || companyWebsite.trim() === '') {
       setSaveStatus('error');
@@ -560,6 +595,8 @@ const BotBuilder = ({ userProfile }) => {
         privacyPolicyUrl: privacyPolicyUrl,
         companyOwnerEmail: companyOwnerEmail,
         companyPhone: companyPhone,
+        whatsappNumber: whatsappNumber.trim(),
+        liveChatEnabled: liveChatEnabled,
         companyWebsite: companyWebsite,
         webhookUrl: 'https://n8n.flossly.ai/webhook/appointment-booking', // n8n webhook for Google Calendar integration
         gmailBrochureUrl: 'https://n8n.flossly.ai/webhook/gmail-brochure', // n8n webhook for Gmail brochure requests
@@ -703,6 +740,21 @@ const BotBuilder = ({ userProfile }) => {
       
       if (loadResult.success && loadResult.config) {
         const config = loadResult.config;
+
+        // The Flossly API only stores its own columns, so fields it has no column for
+        // (whatsappNumber) come back from the widget server's cache, which keeps the full
+        // config the builder last saved. Best effort: missing cache just means empty.
+        let widgetCache = null;
+        const cacheBotId = config.botId || botIdToLoad;
+        if (cacheBotId) {
+          try {
+            const cacheRes = await fetch(`https://widget.flossly.ai/api/bot-config/${cacheBotId}?t=${Date.now()}`);
+            const cacheJson = await cacheRes.json();
+            widgetCache = cacheJson?.data || null;
+          } catch (cacheErr) {
+            console.warn('Could not read widget config cache:', cacheErr);
+          }
+        }
         
         // Get organization defaults (only used if saved values don't exist)
         const organization = userProfile ? authService.getCurrentOrganization(userProfile) : null;
@@ -751,6 +803,8 @@ const BotBuilder = ({ userProfile }) => {
           ? config.companyPhone
           : (organization?.contact || '');
         setCompanyPhone(savedCompanyPhone);
+        setWhatsappNumber(config.whatsappNumber ?? widgetCache?.whatsappNumber ?? '');
+        setLiveChatEnabled(config.liveChatEnabled ?? widgetCache?.liveChatEnabled ?? false);
         
         setCompanyWebsite(config.companyWebsite || '');
         setThemeColor(config.themeColor || '#0061FB');
@@ -1828,6 +1882,27 @@ const BotBuilder = ({ userProfile }) => {
                   />
                 )}
               </button>
+              <button 
+                onClick={() => setActiveTab('livechat')}
+                className={`px-2 py-3 font-medium transition-all duration-300 relative inline-flex items-center gap-2 ${
+                  activeTab === 'livechat' 
+                    ? 'text-[#0061FB]' 
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Live Chat
+                {liveChatUnread > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[11px] font-semibold inline-flex items-center justify-center">
+                    {liveChatUnread}
+                  </span>
+                )}
+                {activeTab === 'livechat' && (
+                  <div 
+                    className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full transition-all duration-300"
+                    style={{ backgroundColor: '#0061FB' }}
+                  />
+                )}
+              </button>
             </div>
             <div className="flex flex-col sm:flex-row space-y-2 sm:space-y-0 sm:space-x-3 w-full sm:w-auto">
               <button 
@@ -1955,6 +2030,43 @@ const BotBuilder = ({ userProfile }) => {
                         placeholder="+1 (555) 123-4567"
                       />
                       <p className="text-xs text-gray-500 mt-1 text-left">Will be included in brochure emails and saved to widget config</p>
+                    </div>
+
+                    {/* WhatsApp Number */}
+                    <div>
+                      <label className="block text-xs font-medium text-gray-700 mb-2 text-left">
+                        WhatsApp Number (Optional)
+                      </label>
+                      <input
+                        type="tel"
+                        value={whatsappNumber}
+                        onChange={(e) => setWhatsappNumber(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#0061FB] focus:border-[#0061FB] transition-all"
+                        placeholder="+44 7700 900123"
+                      />
+                      <p className="text-xs text-gray-500 mt-1 text-left">Include the country code. When set, the chat shows a "Chat on WhatsApp" option that opens WhatsApp with this number.</p>
+                    </div>
+
+                    {/* Talk to an agent (live chat) */}
+                    <div className="flex items-center justify-between gap-4 p-3 bg-gray-50 rounded-lg">
+                      <div className="text-left">
+                        <span className="block text-xs font-medium text-gray-700">"Talk to an agent" option</span>
+                        <p className="text-xs text-gray-500 mt-0.5">Visitors can chat with your team. Each chat adds a lead in Flossly, notifies your team, and is answered from the Live Chat tab.</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setLiveChatEnabled(!liveChatEnabled)}
+                        aria-pressed={liveChatEnabled}
+                        className={`relative inline-flex h-7 w-12 flex-shrink-0 items-center rounded-full transition-all duration-300 ${
+                          liveChatEnabled ? 'bg-flossy-green shadow-lg' : 'bg-gray-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform duration-300 shadow-sm ${
+                            liveChatEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
                     </div>
 
                     {/* Company Website */}
@@ -2720,6 +2832,25 @@ const BotBuilder = ({ userProfile }) => {
                               <span className="text-sm text-gray-800 font-medium">{option.text}</span>
                             </div>
                           ))}
+                          {liveChatEnabled && (
+                            <div
+                              className="flex items-center justify-center w-full p-3 rounded-xl text-sm font-semibold bg-white border-[1.5px] cursor-pointer"
+                              style={{ color: themeColor, borderColor: themeColor }}
+                            >
+                              🙋 Talk to an agent
+                            </div>
+                          )}
+                          {whatsappLink && (
+                            <a
+                              href={whatsappLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex items-center justify-center space-x-2 w-full p-3 rounded-xl text-sm font-semibold text-white transition-opacity hover:opacity-90"
+                              style={{ backgroundColor: '#25D366' }}
+                            >
+                              <span>💬 Chat on WhatsApp</span>
+                            </a>
+                          )}
                         </div>
                       )}
 
@@ -3056,6 +3187,25 @@ const BotBuilder = ({ userProfile }) => {
                               </a>
                             </div>
                           )}
+                          {liveChatEnabled && (
+                            <div
+                              className="flex items-center justify-center w-full p-3 rounded-xl text-sm font-semibold bg-white border-[1.5px] cursor-pointer"
+                              style={{ color: themeColor, borderColor: themeColor }}
+                            >
+                              🙋 Talk to an agent
+                            </div>
+                          )}
+                          {whatsappLink && (
+                            <a
+                              href={whatsappLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex items-center justify-center space-x-2 w-full p-3 rounded-xl text-sm font-semibold text-white transition-opacity hover:opacity-90"
+                              style={{ backgroundColor: '#25D366' }}
+                            >
+                              <span>💬 Chat on WhatsApp</span>
+                            </a>
+                          )}
                         </div>
                       )}
 
@@ -3075,6 +3225,25 @@ const BotBuilder = ({ userProfile }) => {
                               <span className="text-sm text-gray-800 font-medium">{option.text}</span>
                             </div>
                           ))}
+                          {liveChatEnabled && (
+                            <div
+                              className="flex items-center justify-center w-full p-3 rounded-xl text-sm font-semibold bg-white border-[1.5px] cursor-pointer"
+                              style={{ color: themeColor, borderColor: themeColor }}
+                            >
+                              🙋 Talk to an agent
+                            </div>
+                          )}
+                          {whatsappLink && (
+                            <a
+                              href={whatsappLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex items-center justify-center space-x-2 w-full p-3 rounded-xl text-sm font-semibold text-white transition-opacity hover:opacity-90"
+                              style={{ backgroundColor: '#25D366' }}
+                            >
+                              <span>💬 Chat on WhatsApp</span>
+                            </a>
+                          )}
                         </div>
                       )}
 
@@ -3149,6 +3318,17 @@ const BotBuilder = ({ userProfile }) => {
               </div>
             </div>
           </div>
+              </div>
+            )}
+
+            {userProfile && (
+              <div style={{ display: activeTab === 'livechat' ? 'block' : 'none' }}>
+                <LiveChatInbox
+                  visible={activeTab === 'livechat'}
+                  initialConversationId={initialLiveChatId}
+                  onUnreadChange={setLiveChatUnread}
+                  liveChatEnabled={liveChatEnabled}
+                />
               </div>
             )}
 
