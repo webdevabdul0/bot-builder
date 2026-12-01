@@ -42,7 +42,28 @@ const request = async (path, { method = 'GET', body, query } = {}) => {
   return data.data;
 };
 
+// Reply with files or pictures (multipart). Flossly checks type and size (10 MB each, 5 max).
+const replyWithFiles = async (conversationId, message, files) => {
+  const token = getToken();
+  if (!token) throw new Error('Not signed in');
+  const form = new FormData();
+  form.append('conversationId', String(conversationId));
+  if (message) form.append('message', message);
+  files.forEach((file) => form.append('file', file, file.name));
+  const response = await fetch(`${API_BASE_URL}/livechat/reply-upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'X-Flossy-Environment': getEnvironment() },
+    body: form,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.success === false || (data.code !== undefined && data.code !== 0)) {
+    throw new Error(data.message || data.error || 'Upload failed');
+  }
+  return data.data;
+};
+
 const liveChatService = {
+  replyWithFiles,
   listConversations: () => request('conversations'),
   getConversation: (conversationId) => request('conversation', { query: { conversationId } }),
   reply: (conversationId, message) => request('reply', { method: 'POST', body: { conversationId, message } }),

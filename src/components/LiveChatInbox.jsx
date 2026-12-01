@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Loader2, Mail, MessageCircle, Phone, RefreshCw, Send } from 'lucide-react';
+import { ArrowLeft, FileText, Loader2, Mail, MessageCircle, Paperclip, Phone, RefreshCw, Send, Smile, X } from 'lucide-react';
 import liveChatService from '../services/liveChatService';
 
 // Live Chat tab: conversations started from the website widget's "Talk to an agent".
@@ -29,6 +29,83 @@ const formatTime = (value) => {
     : date.toLocaleDateString([], { day: 'numeric', month: 'short' });
 };
 
+// Same limits Flossly enforces (server/controllers/chatbotLiveChat.js).
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_FILES = 5;
+const FILE_ACCEPT =
+  'image/png,image/jpeg,image/gif,image/webp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.mp4,.mov,.webm,.mp3,.m4a';
+
+const formatFileSize = (bytes) => {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+// Pictures show as a preview, other files as a card; both open in a new tab.
+const Attachments = ({ attachments }) => {
+  if (!Array.isArray(attachments) || attachments.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5 mb-1">
+      {attachments
+        .filter((a) => /^https?:\/\//i.test(a?.url || ''))
+        .map((a, i) =>
+          a.category === 'image' ? (
+            <a key={i} href={a.url} target="_blank" rel="noopener noreferrer" className="block">
+              <img src={a.url} alt={a.name} className="max-w-[240px] max-h-[240px] rounded-xl border border-gray-200 object-cover" />
+            </a>
+          ) : (
+            <a
+              key={i}
+              href={a.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-2.5 max-w-[260px] bg-white border border-gray-200 rounded-xl px-3 py-2 hover:bg-gray-50"
+            >
+              <FileText className="w-5 h-5 text-[#0061FB] flex-shrink-0" />
+              <span className="min-w-0 text-left">
+                <span className="block text-[13px] font-medium text-gray-800 truncate">{a.name}</span>
+                <span className="block text-[11px] text-gray-400">{formatFileSize(a.size)}</span>
+              </span>
+            </a>
+          )
+        )}
+    </div>
+  );
+};
+
+// Emoji picker: the same emoji-picker-element Flossly's Support Chat uses, loaded on first open.
+const EmojiPicker = ({ onPick, onClose }) => {
+  const hostRef = useRef(null);
+  useEffect(() => {
+    let picker;
+    let cancelled = false;
+    const handle = (e) => onPick(e.detail.unicode);
+    import('emoji-picker-element').then(() => {
+      if (cancelled || !hostRef.current) return;
+      picker = document.createElement('emoji-picker');
+      picker.classList.add('light');
+      picker.addEventListener('emoji-click', handle);
+      hostRef.current.appendChild(picker);
+    });
+    const onDocClick = (e) => {
+      if (hostRef.current && !hostRef.current.contains(e.target)) onClose();
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('mousedown', onDocClick);
+      if (picker) {
+        picker.removeEventListener('emoji-click', handle);
+        picker.remove();
+      }
+    };
+  }, [onPick, onClose]);
+  return (
+    <div ref={hostRef} className="absolute bottom-full left-0 mb-2 z-20 rounded-xl shadow-xl border border-gray-200 bg-white overflow-hidden min-w-[320px] min-h-[100px]" />
+  );
+};
+
 const LiveChatInbox = ({ visible, initialConversationId, onUnreadChange, liveChatEnabled }) => {
   const [conversations, setConversations] = useState([]);
   const [listLoading, setListLoading] = useState(true);
@@ -39,7 +116,52 @@ const LiveChatInbox = ({ visible, initialConversationId, onUnreadChange, liveCha
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
+  const [files, setFiles] = useState([]);
+  const [showEmoji, setShowEmoji] = useState(false);
   const messagesEndRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const textareaRef = useRef(null);
+
+  const addFiles = (list) => {
+    const picked = Array.from(list || []);
+    if (!picked.length) return;
+    const tooBig = picked.find((f) => f.size > MAX_FILE_BYTES);
+    if (tooBig) {
+      setSendError(`${tooBig.name} is larger than 10 MB.`);
+      return;
+    }
+    setFiles((prev) => {
+      const next = [...prev, ...picked];
+      if (next.length > MAX_FILES) {
+        setSendError(`You can send up to ${MAX_FILES} files at a time.`);
+        return prev;
+      }
+      setSendError('');
+      return next;
+    });
+  };
+
+  const insertEmoji = useCallback((emoji) => {
+    const el = textareaRef.current;
+    setDraft((prev) => {
+      const start = el?.selectionStart ?? prev.length;
+      const end = el?.selectionEnd ?? prev.length;
+      const caret = start + emoji.length;
+      requestAnimationFrame(() => {
+        el?.focus();
+        el?.setSelectionRange(caret, caret);
+      });
+      return prev.slice(0, start) + emoji + prev.slice(end);
+    });
+    setShowEmoji(false);
+  }, []);
+  const closeEmoji = useCallback(() => setShowEmoji(false), []);
+
+  // Switching conversation drops files picked for the previous one.
+  useEffect(() => {
+    setFiles([]);
+    setShowEmoji(false);
+  }, [selectedId]);
 
   const loadConversations = useCallback(async () => {
     try {
@@ -107,16 +229,19 @@ const LiveChatInbox = ({ visible, initialConversationId, onUnreadChange, liveCha
 
   const sendReply = async () => {
     const text = draft.trim();
-    if (!text || !selectedId || sending) return;
+    if ((!text && !files.length) || !selectedId || sending) return;
     setSending(true);
     setSendError('');
     try {
-      const created = await liveChatService.reply(selectedId, text);
+      const created = files.length
+        ? await liveChatService.replyWithFiles(selectedId, text, files)
+        : await liveChatService.reply(selectedId, text);
       setDraft('');
+      setFiles([]);
       setThread((prev) => (prev ? { ...prev, messages: [...prev.messages, created] } : prev));
       setConversations((list) =>
         list.map((c) =>
-          c.id === selectedId ? { ...c, lastMessagePreview: text, lastMessageAt: created.createdAt, status: 'open' } : c
+          c.id === selectedId ? { ...c, lastMessagePreview: text || (files.length === 1 ? `File: ${files[0].name}` : `${files.length} files`), lastMessageAt: created.createdAt, status: 'open' } : c
         )
       );
     } catch (err) {
@@ -290,7 +415,8 @@ const LiveChatInbox = ({ visible, initialConversationId, onUnreadChange, liveCha
                         {initials(selected.visitorName)}
                       </div>
                       <div className="max-w-[75%] bg-white border border-gray-200 rounded-[20px] px-4 py-3 text-left">
-                        <p className="text-sm text-gray-900 whitespace-pre-wrap break-words">{m.message}</p>
+                        <Attachments attachments={m.attachments} />
+                        {m.message && <p className="text-sm text-gray-900 whitespace-pre-wrap break-words">{m.message}</p>}
                         <span className="block text-[10px] text-gray-400 text-right mt-1">{formatTime(m.createdAt)}</span>
                       </div>
                     </div>
@@ -298,7 +424,8 @@ const LiveChatInbox = ({ visible, initialConversationId, onUnreadChange, liveCha
                     <div key={m.id} className="flex items-start gap-3 justify-end">
                       <div className="max-w-[75%] bg-[#E8F0FE] rounded-[20px] px-4 py-3 text-left">
                         {m.senderName && <p className="text-[11px] font-semibold text-[#263AAD] mb-0.5">{m.senderName}</p>}
-                        <p className="text-sm text-gray-900 whitespace-pre-wrap break-words">{m.message}</p>
+                        <Attachments attachments={m.attachments} />
+                        {m.message && <p className="text-sm text-gray-900 whitespace-pre-wrap break-words">{m.message}</p>}
                         <span className="block text-[10px] text-gray-400 text-right mt-1">{formatTime(m.createdAt)}</span>
                       </div>
                     </div>
@@ -309,8 +436,66 @@ const LiveChatInbox = ({ visible, initialConversationId, onUnreadChange, liveCha
 
               <div className="border-t border-gray-200 p-4">
                 {sendError && <p className="text-xs text-red-600 mb-2 text-left">{sendError}</p>}
-                <div className="flex items-end gap-3">
+                {files.length > 0 && (
+                  <div className="flex flex-wrap gap-2 mb-2">
+                    {files.map((f, i) => (
+                      <span key={`${f.name}-${i}`} className="inline-flex items-center gap-1.5 max-w-[220px] bg-gray-100 rounded-lg pl-2.5 pr-1 py-1 text-xs text-gray-700">
+                        <Paperclip className="w-3 h-3 flex-shrink-0" />
+                        <span className="truncate">{f.name}</span>
+                        <span className="text-gray-400 flex-shrink-0">{formatFileSize(f.size)}</span>
+                        <button
+                          type="button"
+                          onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+                          className="p-0.5 rounded hover:bg-gray-200"
+                          aria-label={`Remove ${f.name}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={FILE_ACCEPT}
+                  className="hidden"
+                  onChange={(e) => {
+                    addFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <div className="flex items-end gap-2">
+                  <div className="relative flex items-center gap-1 pb-1">
+                    {showEmoji && <EmojiPicker onPick={insertEmoji} onClose={closeEmoji} />}
+                    <button
+                      type="button"
+                      onClick={() => setShowEmoji((v) => !v)}
+                      className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-[#0061FB]"
+                      title="Emoji"
+                      aria-label="Add emoji"
+                    >
+                      <Smile className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-[#0061FB]"
+                      title="Attach a file or picture"
+                      aria-label="Attach a file or picture"
+                    >
+                      <Paperclip className="w-5 h-5" />
+                    </button>
+                  </div>
                   <textarea
+                    ref={textareaRef}
+                    onPaste={(e) => {
+                      if (e.clipboardData?.files?.length) {
+                        e.preventDefault();
+                        addFiles(e.clipboardData.files);
+                      }
+                    }}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={(e) => {
@@ -326,7 +511,7 @@ const LiveChatInbox = ({ visible, initialConversationId, onUnreadChange, liveCha
                   <button
                     type="button"
                     onClick={sendReply}
-                    disabled={!draft.trim() || sending}
+                    disabled={(!draft.trim() && !files.length) || sending}
                     className="h-10 px-4 rounded-lg bg-[#0061FB] text-white text-sm font-medium inline-flex items-center gap-2 hover:bg-[#0052E6] disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
